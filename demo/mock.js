@@ -1,12 +1,13 @@
 /* Les Monsieurs — démo : base de données locale qui imite Supabase (aucun serveur, rien n'est envoyé).
    Partagée entre les onglets/fenêtres de la démo (localStorage + BroadcastChannel) pour le « temps réel ». */
 (function () {
-  const KEY = 'lm-demo-db-v1', bc = 'BroadcastChannel' in window ? new BroadcastChannel('lm-demo') : null;
+  const KEY = 'lm-demo-db-v3', bc = 'BroadcastChannel' in window ? new BroadcastChannel('lm-demo') : null;
   const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2));
   const now = () => new Date().toISOString();
   const clone = o => JSON.parse(JSON.stringify(o));
   let DB = null;
-  function load() { try { DB = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { DB = null; } if (!DB) { DB = window.LM_SEED ? window.LM_SEED() : {}; save(); } return DB; }
+  const NORM = { interventions: { devis: false, a_facturer: false, sav: false, temps_min: null, devis_fait: false, note_lue: true, note_rep_lue: true }, techniciens: { actif: true } };
+  function load() { try { DB = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { DB = null; } if (!DB) { DB = window.LM_SEED ? window.LM_SEED() : {}; Object.entries(NORM).forEach(([t, d]) => (DB[t] || []).forEach(r => Object.keys(d).forEach(k => { if (r[k] === undefined) r[k] = d[k]; }))); save(); } return DB; }
   function save() { try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) { } }
   window.LM_DEMO_RESET = () => { localStorage.removeItem(KEY); try { indexedDB.deleteDatabase('lm-demo-files'); indexedDB.deleteDatabase('bk-tech'); } catch (e) { } if (bc) bc.postMessage({ reset: true }); location.reload(); };
   window.addEventListener('storage', e => { if (e.key === KEY) DB = null; });
@@ -24,7 +25,7 @@
   /* ---------- Schéma (valeurs par défaut, relations) ---------- */
   const SING = { interventions: 'intervention', chantiers: 'chantier', demandes: 'demande', affaires: 'affaire', pieces: 'piece', techniciens: 'tech' };
   const DEF = {
-    interventions: () => ({ type: 'intervention', heure: null, duree: 1, epingle: false, statut: 'planifiee', materiel: [], recurrent: false, photos: [], commentaire: null, demande_id: null, chantier_id: null, affaire_id: null, debut_at: null, fin_at: null }),
+    interventions: () => ({ devis: false, a_facturer: false, sav: false, temps_min: null, devis_fait: false, note_lue: true, note_rep_lue: true, type: 'intervention', heure: null, duree: 1, epingle: false, statut: 'planifiee', materiel: [], recurrent: false, photos: [], commentaire: null, demande_id: null, chantier_id: null, affaire_id: null, debut_at: null, fin_at: null }),
     affaires: () => ({ source: 'telephone', lignes: [], tva: 10, montant_ht: 0, statut: 'a_chiffrer', demande_id: null }),
     chantiers: () => ({ statut: 'preparation', avancement: 0, affaire_id: null }),
     demandes: () => ({ statut: 'nouvelle', photos: [], manquantes: [] }),
@@ -36,6 +37,7 @@
     if (rel === 'interventions' && parent === 'chantiers') return { kind: 'many', fk: 'chantier_id' };
     return { kind: 'one', fk: (SING[rel] || rel) + '_id' };
   }
+  const likeRe = p => new RegExp('^' + String(p).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/[%*]/g, '.*') + '$', 'is');
   function splitTop(s) { const out = []; let d = 0, cur = ''; for (const ch of s) { if (ch === '(') d++; if (ch === ')') d--; if (ch === ',' && !d) { out.push(cur.trim()); cur = ''; } else cur += ch; } if (cur.trim()) out.push(cur.trim()); return out; }
   function parseSel(s) {
     return splitTop(s || '*').map(it => { const m = it.match(/^(?:(\w+):)?(\w+)(!inner)?\((.*)\)$/s);
@@ -67,7 +69,17 @@
     gte(c, v) { return this._f(c, x => x != null && x >= v); }
     lte(c, v) { return this._f(c, x => x != null && x <= v); }
     in(c, v) { return this._f(c, x => v.includes(x)); }
-    ilike(c, p) { const re = new RegExp('^' + p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*') + '$', 'i'); return this._f(c, x => re.test(x || '')); }
+    ilike(c, p) { const re = likeRe(p); return this._f(c, x => re.test(x == null ? '' : String(x))); }
+    lt(c, v) { return this._f(c, x => x != null && x < v); }
+    gt(c, v) { return this._f(c, x => x != null && x > v); }
+    is(c, v) { return this._f(c, x => v === null ? x == null : x === v); }
+    not(c, op, v) { if (op === 'is') return this._f(c, x => v === null ? x != null : x !== v); if (op === 'eq') return this._f(c, x => x !== v); if (op === 'in') { const l = String(v).replace(/[()]/g, '').split(','); return this._f(c, x => !l.includes(String(x))); } return this; }
+    or(str) { const conds = splitTop(str).map(p => { const m = p.match(/^([\w.]+)\.(eq|neq|ilike|like|is|gt|lt|gte|lte)\.(.*)$/); if (!m) return () => true; const [, col, op, val] = m;
+        return r => { const x = r[col]; if (op === 'eq') return String(x) === val || (val === 'false' && x === false) || (val === 'true' && x === true); if (op === 'neq') return String(x) !== val; if (op === 'is') return val === 'null' ? x == null : String(x) === val;
+          if (op === 'ilike' || op === 'like') return likeRe(val).test(x == null ? '' : String(x)); if (op === 'gt') return x > val; if (op === 'lt') return x < val; if (op === 'gte') return x >= val; return x <= val; }; });
+      this.f.push(r => conds.some(fn => fn(r))); return this; }
+    range(a, b) { this.rg = [a, b]; return this; }
+    abortSignal() { return this; }
     match(o) { Object.entries(o).forEach(([c, v]) => this.eq(c, v)); return this; }
     order(c, o) { this.ord.push([c, !(o && o.ascending === false), o && o.nullsFirst]); return this; }
     limit(n) { this.lim = n; return this; }
@@ -78,6 +90,7 @@
     out(list) {
       const sel = parseSel(this.sel); let data = list.map(r => project(this.t, r, sel, this.rf)).filter(Boolean);
       for (const [c, asc, nf] of [...this.ord].reverse()) data.sort((a, b) => { const x = a[c], y = b[c]; if (x == null && y == null) return 0; if (x == null) return nf ? -1 : 1; if (y == null) return nf ? 1 : -1; return (x < y ? -1 : x > y ? 1 : 0) * (asc ? 1 : -1); });
+      if (this.rg) data = data.slice(this.rg[0], this.rg[1] + 1);
       if (this.lim != null) data = data.slice(0, this.lim);
       if (this.one) { if (!data.length) return this.one === 'single' ? { data: null, error: { message: 'Aucune ligne' } } : { data: null, error: null }; return { data: data[0], error: null }; }
       return { data, error: null };
@@ -123,6 +136,8 @@
     upload: async (path, file) => { await fput(b + '/' + path, file); return { data: { path }, error: null }; },
     remove: async paths => { await Promise.all(paths.map(p => fdel(b + '/' + p))); return { data: [], error: null }; },
     list: async () => ({ data: [], error: null }),
+    download: async path => { if (path.startsWith('seed/')) { const u = window.LM_PHOTO ? window.LM_PHOTO(path) : ''; return { data: u ? await (await _fetch(u)).blob() : null, error: u ? null : { message: 'introuvable' } }; }
+      const f = await fget(b + '/' + path); return f ? { data: f instanceof Blob ? f : new Blob([f]), error: null } : { data: null, error: { message: 'Fichier introuvable' } }; },
     createSignedUrls: async paths => ({ data: await Promise.all(paths.map(async p => {
       if (p.startsWith('seed/')) return { path: p, signedUrl: window.LM_PHOTO ? window.LM_PHOTO(p) : '' };
       const k = b + '/' + p; if (urls[k]) return { path: p, signedUrl: urls[k] };
@@ -137,6 +152,21 @@
     bureau_comptes: () => ({ data: T('techniciens').map(t => ({ id: t.id, email: t.nom.toLowerCase().normalize('NFD').replace(/[^a-z]/g, '') + '@' + (window.BRAND ? BRAND.domaine : 'demo.fr'), nom: t.nom, role: t.fonction === 'Bureau' ? 'bureau' : 'technicien', actif: true, derniere_connexion: t.ordre < 3 ? now() : null }))
       .concat([{ id: 'demo-bureau', email: 'vous@' + (window.BRAND ? BRAND.domaine : 'demo.fr'), nom: 'Vous (démo)', role: 'bureau', actif: true, derniere_connexion: now() }]), error: null }),
     bureau_mdp: () => ({ data: null, error: null }),
+    bureau_equipe: () => { const P = T('profils'), dom = window.BRAND ? BRAND.domaine : 'demo.fr', mail = n => String(n).toLowerCase().normalize('NFD').replace(/[^a-z]/g, '') + '@' + dom;
+      return { data: T('techniciens').map(t => { const p = P.find(x => x.id === t.profil_id); return { id: t.id, nom: t.nom, fonction: t.fonction, couleur: t.couleur, ordre: t.ordre, actif: t.actif !== false, profil_id: t.profil_id || null, email: p ? (p.email || mail(t.nom)) : null, role: p ? p.role : null, acces_actif: p ? p.actif : null, derniere_connexion: p && t.ordre < 3 ? now() : null }; })
+        .sort((a, b) => (b.actif - a.actif) || (a.ordre - b.ordre)), error: null }; },
+    bureau_tech_save: ({ p_id, p_nom, p_fonction, p_couleur, p_role }) => { if (!String(p_nom || '').trim()) return { data: null, error: { message: 'Nom obligatoire' } };
+      if (!p_id) { const id = uid(); T('techniciens').push({ id, nom: p_nom.trim(), fonction: p_fonction || null, couleur: p_couleur || '#64748B', ordre: T('techniciens').length, actif: true, profil_id: null }); save(); emit('techniciens', 'INSERT', T('techniciens').slice(-1)[0], null, true); return { data: id, error: null }; }
+      const t = T('techniciens').find(x => x.id === p_id); Object.assign(t, { nom: p_nom.trim(), fonction: p_fonction || null, couleur: p_couleur || t.couleur }); const p = T('profils').find(x => x.id === t.profil_id); if (p && p.id !== 'demo-bureau') p.role = p_role; save(); return { data: p_id, error: null }; },
+    bureau_creer_acces: ({ p_tech, p_email, p_role }) => { const t = T('techniciens').find(x => x.id === p_tech); if (!t) return { data: null, error: { message: 'Technicien inconnu' } }; if (t.profil_id) return { data: null, error: { message: 'Ce membre a déjà un accès' } };
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(p_email || '')) return { data: null, error: { message: 'Adresse e-mail invalide' } }; const id = uid(); T('profils').push({ id, nom: t.nom, role: p_role, actif: true, email: p_email.toLowerCase() }); t.profil_id = id; save(); return { data: id, error: null }; },
+    bureau_acces: ({ p_tech, p_actif }) => { const t = T('techniciens').find(x => x.id === p_tech); if (!t) return { data: null, error: { message: 'Technicien inconnu' } }; t.actif = p_actif; const p = T('profils').find(x => x.id === t.profil_id); if (p) p.actif = p_actif; save(); emit('techniciens', 'UPDATE', t, null, true); return { data: null, error: null }; },
+    tech_temps: ({ p_id, p_min }) => new Q('interventions').update({ temps_min: p_min }).eq('id', p_id).run(),
+    tech_repondre: ({ p_id, p_texte }) => { const i = T('interventions').find(x => x.id === p_id); return new Q('interventions').update(Object.assign({ note_reponse: p_texte, note_rep_at: now(), note_rep_lue: false }, i && i.statut === 'reprendre' ? { statut: 'controle', fin_at: now() } : {})).eq('id', p_id).run(); },
+    tech_completer: ({ p_id, p_commentaire, p_photos }) => { const i = T('interventions').find(x => x.id === p_id); if (!i) return { data: null, error: { message: 'Intervention introuvable' } }; if (i.statut === 'cloturee') return { data: null, error: { message: 'Intervention déjà clôturée' } };
+      return new Q('interventions').update({ commentaire: [i.commentaire, p_commentaire].filter(Boolean).join('\n'), photos: [...(i.photos || []), ...(p_photos || [])] }).eq('id', p_id).run(); },
+    tech_materiel: ({ p_id, p_ajout }) => { const i = T('interventions').find(x => x.id === p_id); return new Q('interventions').update({ materiel: [...((i && i.materiel) || []), ...(p_ajout || [])] }).eq('id', p_id).run(); },
+    tech_note_lue: ({ p_id }) => new Q('interventions').update({ note_lue: true }).eq('id', p_id).run(),
     envoyer_demande: ({ p }) => { const ref = 'DEM-' + Math.random().toString(36).slice(2, 8).toUpperCase(); const r = new Q('demandes').insert({ ...p, id: p.id || uid(), ref, statut: 'nouvelle', manquantes: p.manquantes || [] }).run(); return { data: ref, error: r.error }; },
   };
 

@@ -136,6 +136,25 @@
     [[1, '07:30', 8, [4]], [2, '07:30', 8, [4]], [8, '07:30', 8, [4]]].forEach(([d, h, du, ts]) => { const iid = id(), dd = Math.min(5, Math.max(0, dToday + d - 2));
       db.interventions.push({ id: iid, created_at: ago(100), type: 'intervention', date: day(dd), heure: h, duree: du, epingle: false, statut: dd < dToday ? 'cloturee' : 'planifiee', client: ch.client, occupant: '', tel: ch.tel, adresse: ch.adresse, cp: '84000', ville: ch.ville, travaux: 'Chantier : ' + ch.nom, materiel: [], recurrent: false, photos: [], commentaire: dd < dToday ? 'Journée terminée, on reprend demain à 7h30.' : null, demande_id: null, chantier_id: ch.id, affaire_id: ch.affaire_id });
       ts.forEach(t => db.intervention_techs.push({ id: id(), intervention_id: iid, tech_id: TT[t] })); });
+    /* Historique récent (semaine dernière) : à contrôler, à facturer, facturées, SAV, devis — pour montrer tout le cycle */
+    const ph = (k, n) => Array.from({ length: n }, (_, j) => ({ path: 'seed/' + (k * 10 + j) + '-' + (j ? 'Après intervention' : 'Avant intervention'), tag: j ? 'Après' : 'Avant' }));
+    const CMT = ['Fuite réparée, testé sous pression. Client satisfait.', 'Pièce remplacée, essais OK. Prévoir un contrôle dans 1 an.', 'Intervention terminée, nettoyage fait. RAS.', 'Remis en service, tout fonctionne. Le client a signé le bon.', 'Diagnostic fait, réparation provisoire. Devis à prévoir pour remplacement complet.'];
+    const hist = [
+      { d: -6, t: 0, h: '08:30', du: 2, st: 'cloturee', fac: true }, { d: -6, t: 1, h: '14:00', du: 1.5, st: 'cloturee', fac: true }, { d: -5, t: 2, h: '09:00', du: 3, st: 'cloturee', sav: true },
+      { d: -4, t: 0, h: '10:00', du: 2, st: 'cloturee', af: true }, { d: -4, t: 1, h: '15:00', du: 1, st: 'cloturee', af: true }, { d: -3, t: 3, h: '08:00', du: 2, st: 'cloturee', af: true, team: 0 },
+      { d: -3, t: 2, h: '13:30', du: 2, st: 'controle' }, { d: -1, t: 1, h: '16:00', du: 1.5, st: 'controle' }, { d: -2, t: 0, h: '11:00', du: 1, st: 'controle', devis: true }];
+    hist.forEach((x, k) => { const iid = id(), dt = day(dToday + x.d), tm = Math.round(x.du * 4 + (k % 3) - 1) * 15, base = new Date(dt + 'T' + x.h);
+      const i = { id: iid, created_at: ago(240 + k), type: 'intervention', devis: !!x.devis, date: dt, heure: x.h, duree: x.du, epingle: false, statut: x.st, client: C(k + 5), occupant: k % 2 ? OCC[(k + 2) % OCC.length] : '', tel: tel(k + 8), adresse: R(k + 4), cp: '84000', ville: V(k + 2),
+        travaux: x.devis ? 'Visite devis : ' + M.jobs[(k + 3) % M.jobs.length] : M.jobs[(k + 2) % M.jobs.length], materiel: M.materiel[(k + 1) % M.materiel.length] || [], recurrent: false, photos: ph(k + 3, x.devis ? 3 : 2 + (k % 3)),
+        commentaire: x.devis ? 'Mesures prises, photos du local. Client disponible en semaine.' : CMT[k % CMT.length], debut_at: base.toISOString(), fin_at: new Date(+base + tm * 60000).toISOString(), valide_par: TT[x.t], temps_min: x.devis ? null : tm,
+        demande_id: null, chantier_id: null, affaire_id: null, a_facturer: !!x.af, cloture_le: x.st === 'cloturee' ? new Date(+base + (tm + 120) * 60000).toISOString() : null, cloture_par: x.st === 'cloturee' ? 'Bureau' : null,
+        facture_le: x.fac ? new Date(+base + 26 * 3600e3).toISOString() : null, facture_par: x.fac ? 'Bureau' : null, sav: !!x.sav, sav_le: x.sav ? new Date(+base + 26 * 3600e3).toISOString() : null, sav_par: x.sav ? 'Bureau' : null };
+      db.interventions.push(i); db.intervention_techs.push({ id: id(), intervention_id: iid, tech_id: TT[x.t] }); if (x.team != null) db.intervention_techs.push({ id: id(), intervention_id: iid, tech_id: TT[x.team] }); });
+    /* Accès à l'application pour une partie de l'équipe */
+    db.techniciens.slice(0, 3).forEach((t, k) => { const pid = 'seed-p' + k; t.profil_id = pid; db.profils.push({ id: pid, nom: t.nom, role: 'technicien', actif: true }); });
+    /* Fichier clients et catalogue */
+    db.clients = CLIENTS.slice(0, 8).map((c, k) => ({ id: id(), nom: c, type: /Agence|Syndic|Foncia|SCI/.test(c) ? 'entreprise' : 'particulier', contact: /Agence|Syndic|Foncia|SCI/.test(c) ? OCC[k % OCC.length] : '', tel: tel(k + 20), email: '', adresse: R(k + 1), cp: '84000', ville: V(k), created_at: ago(500 - k * 30), updated_at: ago(100 - k * 5) }));
+    db.articles = M.affaires.flatMap(([, L]) => L).slice(0, 12).map(([d, q, u, pu], k) => ({ id: id(), ref: 'ART-' + String(100 + k), nom: d, description: '', type: /^h$|forfait/.test(u) ? 'Service' : 'Produit', unite: u, pu_ht: pu, tva: 10, actif: true, created_at: ago(400), updated_at: ago(50) }));
     db.chantier_journal.push({ id: id(), chantier_id: ch.id, texte: 'Démolition terminée, évacuation faite.', auteur: M.equipe[0][0], created_at: ago(120) }, { id: id(), chantier_id: ch.id, texte: 'Réception du matériel, tout est conforme.', auteur: 'Bureau', created_at: ago(30) });
     return db;
   };
